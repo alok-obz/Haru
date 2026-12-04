@@ -25,7 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--model", help="checkpoint directory")
     source.add_argument("--hf-repo", help=f"Hugging Face repository (default: {DEFAULT_REPO})")
-    parser.add_argument("--device", help="torch device (default: cuda if available)")
+    parser.add_argument("--device", help="torch device, or auto: all GPUs (default: cuda if available)")
     prompt = parser.add_mutually_exclusive_group()
     prompt.add_argument("--system-prompt", default="", help="character card of the model, as text")
     prompt.add_argument("--system-prompt-file", type=Path, help="read the system prompt from a file")
@@ -53,9 +53,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     from .models import load_model
+
+    run(args, load_model(args.model or args.hf_repo or DEFAULT_REPO, device=args.device))
+
+
+def run(args: argparse.Namespace, model) -> None:
+    """Answer ``args.input`` with ``model``, with the options of :func:`build_parser`."""
     from .session import DuplexConfig, DuplexSession
 
-    model = load_model(args.model or args.hf_repo or DEFAULT_REPO, device=args.device)
     frame_samples = model.config.frame_samples
     user = load_audio(args.input)
     count = max(1, -(-len(user) // frame_samples))

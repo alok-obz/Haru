@@ -21,6 +21,7 @@ from haru.models.haru import AudioProjector
 from haru.models.meanflow_head import MeanFlowHead
 from haru.models.vibevoice_codec import VibeVoiceCodec
 
+from .router import add_expert_bias
 from .runtime import HaruRuntime
 
 
@@ -38,12 +39,16 @@ class HaruForConditionalGeneration(Qwen3_5ForCausalLM):
         super().__init__(vllm_config=vllm_config, prefix=prefix)
         _check_supported(vllm_config)
         self.haru_config = config = vllm_config.model_config.hf_config.haru
+        if config.router_bias:
+            add_expert_bias(self.model.layers, int(config.lm["num_experts_per_tok"]))
         self.model_audio_proj = AudioProjector(config.latent_dim, config.hidden_size)
         self.user_audio_proj = AudioProjector(config.latent_dim, config.hidden_size)
         self.head = MeanFlowHead(config.head)
         self.codec = VibeVoiceCodec(config.codec)
         self.register_buffer("latent_scale", torch.ones(()))
         self.register_buffer("latent_bias", torch.zeros(()))
+        # PAD and EOP rows of the output embedding; a tensor-parallel lm_head holds only a slice of the vocabulary.
+        self.register_buffer("stream_weight", torch.zeros(2, config.hidden_size), persistent=False)
         self.runtime = HaruRuntime(self, model_path=str(vllm_config.model_config.model))
 
     # ------------------------------------------------------------ latents
@@ -115,11 +120,15 @@ class HaruForConditionalGeneration(Qwen3_5ForCausalLM):
     # ------------------------------------------------------------ weights
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
+        output = "lm.embed_tokens.weight" if self.config.tie_word_embeddings else "lm_head.weight"
+        stream_ids = [self.haru_config.pad_token_id, self.haru_config.eop_token_id]
         scalars = {"latent_scale": self.latent_scale, "latent_bias": self.latent_bias}
         loaded: set[str] = set()
 
         def tensors():
             for name, tensor in weights:
+                if name == output:
+                    self.stream_weight.copy_(tensor[stream_ids])
                 if name in scalars:
                     scalars[name].copy_(tensor.reshape(()).to(scalars[name]))
                     loaded.add(name)
@@ -139,7 +148,8 @@ def _check_supported(vllm_config: VllmConfig) -> None:
         "async_scheduling": vllm_config.scheduler_config.async_scheduling,
         "enable_prefix_caching": vllm_config.cache_config.enable_prefix_caching,
         "speculative decoding": vllm_config.speculative_config is not None,
-        "tensor/pipeline parallelism": parallel.tensor_parallel_size != 1 or parallel.pipeline_parallel_size != 1,
+        "pipeline/data parallelism": parallel.pipeline_parallel_size != 1 or parallel.data_parallel_size != 1,
+        "expert parallelism": parallel.enable_expert_parallel,
     }
     enabled = [name for name, active in unsupported.items() if active]
     if enabled:

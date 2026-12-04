@@ -29,6 +29,16 @@ are derived from the Qwen3.5 model code of mlx-lm.
 - Copyright (c) Apple Inc.
 - License: MIT
 
+## llama.cpp
+
+`haru_llama/haru_llama/csrc/router_bias.patch` and
+`haru_llama/haru_llama/csrc/hidden_states_only.patch` modify llama.cpp, which
+`python -m haru_llama.build` downloads and builds; `haru_llama/haru_llama/csrc/bridge.cpp`
+uses its API.
+
+- Copyright (c) 2023-2026 The ggml authors
+- License: MIT
+
 ## Bundled in the web client build
 
 | Package | Copyright | License |

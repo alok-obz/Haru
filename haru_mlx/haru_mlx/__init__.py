@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from .config import HaruConfig
 from .frames import DuplexConfig, Frame
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = ["DuplexConfig", "DuplexSession", "Frame", "HaruConfig", "HaruModel", "load_model"]
 
 if TYPE_CHECKING:

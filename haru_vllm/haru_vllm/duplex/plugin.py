@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import secrets
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
@@ -240,7 +241,8 @@ class HaruDuplexPlugin(DuplexModelPlugin):
             eop_bias=extra.get("eop_bias", 0.0),
             speak_first=extra.get("speak_first", False),
             dry=extra.get("dry", True),
-            seed=extra.get("seed"),
+            # Chosen here, so that all tensor-parallel workers draw the same noise.
+            seed=extra.get("seed", secrets.randbits(63)),
         )
         sampling = {k: extra[k] for k in ("top_k", "top_p") if k in extra}
         if config.temperature is not None:

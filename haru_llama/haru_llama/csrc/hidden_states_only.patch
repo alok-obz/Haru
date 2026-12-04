@@ -1,0 +1,16 @@
+diff --git a/src/models/qwen35moe.cpp b/src/models/qwen35moe.cpp
+index 9ea892b1d..4f2416226 100644
+--- a/src/models/qwen35moe.cpp
++++ b/src/models/qwen35moe.cpp
+@@ -239,6 +239,11 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
+     cb(cur, "result_norm", -1);
+     res->t_embd = cur;
+ 
++    // with embeddings on, return the hidden states only: skip the LM head and its logits
++    if (cparams.embeddings) {
++        return;
++    }
++
+     // LM head
+     cur = build_lora_mm(model.output, cur, model.output_s);
+ 

@@ -5,7 +5,8 @@
 Haru on Apple silicon: the [MLX](https://github.com/ml-explore/mlx)
 implementation of the Haru full-duplex spoken dialogue model. It loads the
 same checkpoint as the PyTorch package `haru` (`higurashi-ai/Haru-4B`) and has
-the same Python API.
+the same Python API. The mixture-of-experts Haru-122B checkpoints are not
+supported; it stops before downloading them.
 
 Haru listens and speaks at the same time. Every 133 ms it takes one frame of
 your audio and produces one frame of its own speech together with its text.

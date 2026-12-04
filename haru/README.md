@@ -17,9 +17,19 @@ haru-server --hf-repo higurashi-ai/Haru-4B       # web demo on http://localhost:
 haru-inference user.wav reply.wav --reference voice.wav --system-prompt "..."
 ```
 
-Requirements: Python 3.10 or later and a CUDA GPU with about 12 GB of memory.
+Requirements: Python 3.10 or later and a CUDA GPU with about 12 GB of memory
+(Haru-4B; for Haru-122B, see [Several GPUs](#several-gpus)).
 `ffmpeg` on the `PATH` is needed to use voice clips recorded in the browser
 (WebM / MP4); WAV, FLAC and Ogg files work without it.
+
+## Several GPUs
+
+`--device auto` (in Python, `HaruModel.from_pretrained(repo, device="auto")`)
+spreads the layers of the language model over all visible GPUs, for
+checkpoints that do not fit on one, such as `higurashi-ai/Haru-122B-A10B-Preview`.
+It makes a large checkpoint fit; it does not make it faster. For real-time use
+of that model, and for quantized checkpoints, see
+[`haru_vllm`](https://github.com/higurashi-ai/Haru/blob/main/haru_vllm/README.md#haru-122b).
 
 ## Faster audio codec
 

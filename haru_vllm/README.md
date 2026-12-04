@@ -34,6 +34,35 @@ Tested with vLLM 0.32.0 and vLLM-Omni 0.32.0, the releases on PyPI. It also runs
 with vLLM 0.33.0 and the vLLM-Omni main branch at commit `04e03a4`. The plugin
 uses model-runner hooks of vLLM-Omni that may change between versions.
 
+## Haru-122B
+
+[`Haru-122B-A10B-Preview`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview) has a
+mixture-of-experts backbone and is served by the same plugin. Its weights take
+about 247 GB in bfloat16: they fit on one GPU such as a B300, or are split
+over several GPUs with tensor parallelism; in
+[`Haru-122B-A10B-Preview-NVFP4`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-NVFP4)
+the experts are stored as NVFP4 (about 80 GB), which needs a Blackwell GPU
+(RTX PRO 6000, B200, B300, DGX Spark (GB10)).
+
+```bash
+# 4 GPUs of 80 GB or more
+vllm serve higurashi-ai/Haru-122B-A10B-Preview --omni --deploy-config "$(python -m haru_vllm.deploy haru_122b)"
+
+# one Blackwell GPU
+vllm serve higurashi-ai/Haru-122B-A10B-Preview-NVFP4 --omni --deploy-config "$(python -m haru_vllm.deploy haru_122b_nvfp4)"
+```
+
+For another number of GPUs, copy the configuration and change `devices` and
+`tensor_parallel_size` (`"0"` and 1 on one B300). `moe_backend` must be one
+that leaves the choice of experts to the model (`triton`, or `cutlass` for
+NVFP4): the checkpoint adds a bias to it. Monolithic kernels such as
+FlashInfer TRT-LLM, vLLM's default on Blackwell, choose the experts themselves
+and are refused at startup. Pipeline, data and expert parallelism are not
+supported.
+
+Haru-122B was tested with the same versions as Haru-4B: vLLM 0.32.0 with
+vLLM-Omni 0.32.0, and vLLM 0.33.0 with vLLM-Omni at `04e03a4`.
+
 ## Protocol
 
 The endpoint speaks vLLM-Omni's realtime duplex protocol (OpenAI Realtime

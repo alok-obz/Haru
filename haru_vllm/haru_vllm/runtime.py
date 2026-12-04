@@ -208,7 +208,6 @@ class HaruRuntime:
         self._hidden = hidden
         # float32 from here on: bfloat16 cannot hold the recomputed PAD / EOP logits.
         logits = logits.float()
-        weight = self._model.lm_head.weight
         stream = torch.tensor(self._stream_ids, device=logits.device)
         for index, row in enumerate(self._rows):
             conversation = row.conversation
@@ -217,7 +216,7 @@ class HaruRuntime:
             if conversation.dry is not None:
                 conversation.dry.apply(logits[index])
             # The PAD / EOP decision is often closer than bfloat16 resolves.
-            logits[index, stream] = hidden[index].float() @ weight[stream].float().T
+            logits[index, stream] = hidden[index].float() @ self._model.stream_weight.float().T
             if conversation.options.eop_bias:
                 logits[index, self._stream_ids[1]] += conversation.options.eop_bias
             if conversation.force_text > 0:

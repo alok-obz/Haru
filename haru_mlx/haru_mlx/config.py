@@ -59,6 +59,7 @@ class HaruConfig:
     lm: dict[str, Any] = field(default_factory=dict)
     codec: CodecConfig = field(default_factory=CodecConfig)
     head: HeadConfig = field(default_factory=HeadConfig)
+    router_bias: dict[str, Any] | None = None  # set: mixture of experts, selected with a bias per expert
 
     @property
     def frame_rate(self) -> float:

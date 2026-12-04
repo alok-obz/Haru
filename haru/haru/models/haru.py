@@ -3,7 +3,7 @@
 One language-model position is one 133 ms frame. Its input is the sum of three
 streams at that frame: the model's text token, the model's audio latent and the
 user's audio latent. The hidden state at frame ``t`` predicts frame ``t + 1``:
-the text token through the tied output embedding and the audio latent through
+the text token through the output embedding and the audio latent through
 the MeanFlow head.
 """
 
@@ -13,10 +13,11 @@ import inspect
 
 import torch
 from torch import nn
-from transformers import DynamicCache, Qwen3_5TextConfig, Qwen3_5TextModel
+from transformers import DynamicCache, Qwen3_5MoeTextConfig, Qwen3_5MoeTextModel, Qwen3_5TextConfig, Qwen3_5TextModel
 
 from ..config import HaruConfig
 from .meanflow_head import MeanFlowHead
+from .router import BiasedTopKRouter
 from .vibevoice_codec import VibeVoiceCodec
 
 
@@ -33,16 +34,36 @@ class AudioProjector(nn.Module):
         return self.fc2(self.norm(self.fc1(x)))
 
 
-def _lm_config(params: dict) -> Qwen3_5TextConfig:
-    accepted = inspect.signature(Qwen3_5TextConfig.__init__).parameters
-    return Qwen3_5TextConfig(**{k: v for k, v in params.items() if k in accepted})
+# Backbones by the ``model_type`` of the checkpoint's ``lm`` section.
+_BACKBONES = {
+    "qwen3_5_text": (Qwen3_5TextConfig, Qwen3_5TextModel),
+    "qwen3_5_moe_text": (Qwen3_5MoeTextConfig, Qwen3_5MoeTextModel),
+}
+
+
+def lm_config(params: dict):
+    config_class, _ = _BACKBONES[params.get("model_type", "qwen3_5_text")]
+    accepted = inspect.signature(config_class.__init__).parameters
+    return config_class(**{k: v for k, v in params.items() if k in accepted})
+
+
+def _build_lm(config: HaruConfig) -> nn.Module:
+    params = lm_config(config.lm)
+    lm = _BACKBONES[params.model_type][1](params)
+    if config.router_bias:
+        for layer in lm.layers:
+            layer.mlp.gate = BiasedTopKRouter(params)
+    return lm
 
 
 class HaruModel(nn.Module):
     def __init__(self, config: HaruConfig):
         super().__init__()
         self.config = config
-        self.lm = Qwen3_5TextModel(_lm_config(config.lm))
+        self.lm = _build_lm(config)
+        self.lm_head = None  # tied to the input embedding
+        if not config.lm.get("tie_word_embeddings", True):
+            self.lm_head = nn.Linear(config.hidden_size, self.lm.config.vocab_size, bias=False)
         self.model_audio_proj = AudioProjector(config.latent_dim, config.hidden_size)
         self.user_audio_proj = AudioProjector(config.latent_dim, config.hidden_size)
         self.head = MeanFlowHead(config.head)
@@ -110,9 +131,14 @@ class HaruModel(nn.Module):
         """Run new positions ``[B, T, H]`` on top of ``cache`` -> hidden states ``[B, T, H]``."""
         return self.lm(inputs_embeds=embeddings, past_key_values=cache, use_cache=True).last_hidden_state
 
+    @property
+    def output_embedding(self) -> torch.Tensor:
+        """Text output embedding ``[vocab, H]``."""
+        return (self.lm.embed_tokens if self.lm_head is None else self.lm_head).weight
+
     def logits(self, hidden: torch.Tensor) -> torch.Tensor:
         """Text logits ``[..., vocab]`` in float32."""
-        return (hidden @ self.lm.embed_tokens.weight.T).float()
+        return (hidden @ self.output_embedding.T).float()
 
     def logits_fp32(self, hidden: torch.Tensor, tokens: torch.Tensor) -> torch.Tensor:
         """Logits of a few ``tokens`` computed entirely in float32.
@@ -120,4 +146,4 @@ class HaruModel(nn.Module):
         The PAD / EOP decision (stay silent or start speaking) is often closer
         than the resolution of bfloat16 at the magnitude of those logits.
         """
-        return hidden.float() @ self.lm.embed_tokens.weight[tokens].float().T
+        return hidden.float() @ self.output_embedding[tokens].float().T

@@ -576,7 +576,7 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument("--hf-repo", help=f"Hugging Face repository to download the checkpoint from (default: {DEFAULT_REPO})")
     parser.add_argument("--backend", choices=("local", "vllm"), default="local", help="run the model in this process, or connect to a vLLM-Omni server")
     parser.add_argument("--vllm-url", help="URL of the Haru vLLM-Omni server (with --backend vllm)")
-    parser.add_argument("--device", help="torch device of the local backend (default: cuda if available)")
+    parser.add_argument("--device", help="torch device of the local backend, or auto: all GPUs (default: cuda if available)")
     parser.add_argument("--host", default="localhost", help="address to listen on (0.0.0.0: all interfaces)")
     parser.add_argument("--port", type=int, default=8998)
     parser.add_argument("--static", type=Path, help="directory of a built web client (default: the bundled one)")
@@ -627,8 +627,6 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s", datefmt="%H:%M:%S")
-    logging.getLogger("aioice").setLevel(logging.WARNING)  # logs every candidate pair at INFO
     if args.backend == "vllm":
         if not args.vllm_url:
             parser.error("--backend vllm needs --vllm-url")
@@ -638,6 +636,13 @@ def main(argv: list[str] | None = None) -> None:
             args.model or args.hf_repo or DEFAULT_REPO, args.device, args.warmup_frames,
             codec_backend=args.codec_backend, codec_num_stages=args.codec_num_stages,
         )
+    serve(parser, args, backend)
+
+
+def serve(parser: argparse.ArgumentParser, args: argparse.Namespace, backend: Backend) -> None:
+    """Run the demo server on ``backend`` with the options of :func:`build_parser`."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s", datefmt="%H:%M:%S")
+    logging.getLogger("aioice").setLevel(logging.WARNING)  # logs every candidate pair at INFO
     if args.webrtc == "on" and webrtc is None:
         parser.error('--webrtc on needs the optional dependencies: pip install -e "./haru[webrtc]" from the repository')
     options = ServerOptions(

@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "haru-speech-llama"
+description = "Haru with its language model in llama.cpp: experts in host memory, the rest on the GPU"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "higurashi" }]
+requires-python = ">=3.10"
+dynamic = ["version"]
+dependencies = ["haru-speech>=0.2.0"]
+
+[project.urls]
+Homepage = "https://higurashi.ai"
+Repository = "https://github.com/higurashi-ai/Haru"
+Issues = "https://github.com/higurashi-ai/Haru/issues"
+Model = "https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF"
+
+[project.scripts]
+haru-llama-server = "haru_llama.server:main"
+haru-llama-inference = "haru_llama.run_inference:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "haru_llama.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["haru_llama*"]
+
+[tool.setuptools.package-data]
+haru_llama = ["csrc/*"]

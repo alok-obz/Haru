@@ -17,6 +17,7 @@ on:
         type: choice
         options:
           - haru-speech
+          - haru-speech-llama
           - haru-speech-mlx
           - haru-speech-vllm
       version:
@@ -50,6 +51,7 @@ jobs:
           fi
           case "$PACKAGE" in
             haru-speech) dir=haru ;;
+            haru-speech-llama) dir=haru_llama ;;
             haru-speech-mlx) dir=haru_mlx ;;
             haru-speech-vllm) dir=haru_vllm ;;
           esac

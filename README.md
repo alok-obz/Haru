@@ -1,13 +1,20 @@
 # Haru
 
-[Model](https://huggingface.co/higurashi-ai/Haru-4B) ·
-[Technical blog](https://blog.higurashi.ai/melte/haru4b/) ·
-[Technical blog (Japanese)](https://blog.higurashi.ai/melte/haru4b-ja/)
+[![Haru-4B](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-higurashi--ai%2FHaru--4B-yellow)](https://huggingface.co/higurashi-ai/Haru-4B)
+[![Haru-122B](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-higurashi--ai%2FHaru--122B--A10B--Preview-yellow)](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview)
+[![Blog](https://img.shields.io/badge/blog-Haru--4B-orange)](https://blog.higurashi.ai/melte/haru4b/)
+[![Blog (Japanese)](https://img.shields.io/badge/blog-Haru--4B%20%28%E6%97%A5%E6%9C%AC%E8%AA%9E%29-orange)](https://blog.higurashi.ai/melte/haru4b-ja/)
+![Backends](https://img.shields.io/badge/backends-PyTorch%20%7C%20MLX%20%7C%20vLLM--Omni%20%7C%20llama.cpp-blue)
+![Full-duplex](https://img.shields.io/badge/full--duplex-7.5%20Hz-green)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 Haru is a low-latency and multilingual full-duplex spoken dialogue model: it
 listens and speaks at the same time, the way people do on a phone call. This
 repository contains the inference code for **Haru-4B**, a pretrained base
-model, with three implementations and a web demo.
+model, and **Haru-122B-A10B-Preview**, a mixture-of-experts model with 10B
+active parameters (also as NVFP4 and GGUF), continually pretrained from
+Qwen3.5-122B-A10B and fine-tuned for stability, with four implementations and
+a web demo.
 
 - **Native full-duplex at 7.5 Hz.** Every 133 ms the model takes one frame of
   the user's audio and produces one frame of its own audio and text. User
@@ -21,6 +28,17 @@ model, with three implementations and a web demo.
   reference clip sets the voice.
 - **Multilingual.** English, Spanish, Portuguese, German, French, Chinese,
   Japanese, Russian and Korean.
+
+## Release
+
+- 🔥 **2026-12-03: Haru-122B-A10B-Preview is out!**
+  [Haru-122B-A10B-Preview](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview)
+  a mixture-of-experts model, also as
+  [NVFP4](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-NVFP4) for a Blackwell GPU
+  and [GGUF](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF) for llama.cpp
+  with the experts in host memory; see [Haru-122B](#haru-122b) to run it.
+- 🎉 **2026-11-13: Haru-4B is out!**
+  [Haru-4B](https://huggingface.co/higurashi-ai/Haru-4B), with the code in this repository.
 
 ## How it works
 
@@ -43,14 +61,24 @@ model, with three implementations and a web demo.
 | [`haru/`](haru/) | PyTorch implementation, web demo server, offline inference |
 | [`haru_mlx/`](haru_mlx/) | MLX implementation for Apple silicon, with a native macOS app |
 | [`haru_vllm/`](haru_vllm/) | Plugin that serves Haru with [vLLM-Omni](https://github.com/vllm-project/vllm-omni) |
+| [`haru_llama/`](haru_llama/) | Haru-122B with its language model in [llama.cpp](https://github.com/ggml-org/llama.cpp), the experts in host memory |
 | [`client/`](client/) | Web client of the demo (React); a built copy ships inside `haru` |
 
-All three read the same checkpoint,
+`haru`, `haru_mlx` and `haru_vllm` read the same checkpoint,
 [`higurashi-ai/Haru-4B`](https://huggingface.co/higurashi-ai/Haru-4B).
+`haru`, `haru_vllm` and `haru_llama` run Haru-122B, see [Haru-122B](#haru-122b).
+
+Haru-4B is also supported outside this repository:
+
+| Project | What it offers |
+| --- | --- |
+| [vLLM-Omni](https://github.com/vllm-project/vllm-omni) | Built in since 0.34.0, no plugin needed: `vllm serve higurashi-ai/Haru-4B --omni` |
+| [mlx-audio](https://github.com/Neywa-Labs/mlx-audio) | Apple silicon, as one of its speech-to-speech models |
+| [speech.cpp](https://github.com/nyosegawa/speech.cpp) | C++ with a GGUF conversion, [`sakasegawa/Haru-4B-GGUF`](https://huggingface.co/sakasegawa/Haru-4B-GGUF) |
 
 ## Quick start
 
-With an NVIDIA GPU (about 12 GB of memory):
+Haru-4B, with an NVIDIA GPU of about 12 GB (for Haru-122B, see [Haru-122B](#haru-122b)):
 
 ```bash
 pip install -e ./haru
@@ -126,11 +154,44 @@ card = render_card(
 )
 ```
 
+How Haru behaves depends a lot on the card and on the voice reference: who
+speaks first, how much it talks, how quickly it responds and how it sounds
+all change with them. If a conversation does not go the way you want, try
+another persona or situation, or a different reference clip.
+
 ### Offline
 
 ```bash
 haru-inference user.wav reply.wav --reference voice.wav --system-prompt "$(cat card.txt)" --stereo
 ```
+
+## Haru-122B
+
+Haru-122B-A10B-Preview has a mixture-of-experts backbone (122B parameters, 10B
+active per token) and comes in three forms. Pick the one that fits your machine:
+
+| Checkpoint | Memory | Runs with |
+| --- | --- | --- |
+| [`Haru-122B-A10B-Preview`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview) (bfloat16) | about 250 GB of GPU memory: one GPU such as a B300, or several | [`haru_vllm`](haru_vllm/README.md#haru-122b) (tensor parallelism over several GPUs), `haru` (`--device auto`, not real time) |
+| [`Haru-122B-A10B-Preview-NVFP4`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-NVFP4) | one Blackwell GPU (RTX PRO 6000, B200, B300, DGX Spark (GB10)) | [`haru_vllm`](haru_vllm/README.md#haru-122b) |
+| [`Haru-122B-A10B-Preview-GGUF`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF) | NVFP4: about 20 GiB of GPU memory (CUDA, e.g. RTX 4090) and 64 GB of RAM; IQ2_S-IQ4_XS: about 14 GiB and 48 GB | [`haru_llama`](haru_llama/README.md): llama.cpp with the experts in host memory |
+
+```bash
+# NVFP4 on one Blackwell GPU
+pip install -e ./haru -e ./haru_vllm
+vllm serve higurashi-ai/Haru-122B-A10B-Preview-NVFP4 --omni --deploy-config "$(python -m haru_vllm.deploy haru_122b_nvfp4)"
+python -m haru.server --backend vllm --vllm-url http://localhost:8000
+
+# GGUF on a smaller GPU
+pip install -e ./haru -e ./haru_llama
+python -m haru_llama.build
+haru-llama-server                     # --quant IQ2_S-IQ4_XS for the smaller build
+```
+
+The GGUF setup was tested on an RTX 4090 (24 GB) with 64 GB of RAM, with the
+default settings of `haru_llama`.
+
+`haru_mlx` does not support Haru-122B.
 
 ## Serving with vLLM-Omni
 
@@ -154,14 +215,16 @@ implementations that give the same results:
 
 ## Limitations
 
-Haru-4B is a pretrained base model, released for research. It holds a natural
-conversation, but it is not a reliable source of facts and does not follow
-instructions the way an assistant does. It can imitate the voice of a
-reference clip; only use voices you have the right to use.
+Haru-4B is a pretrained base model and Haru-122B-A10B-Preview a continually
+pretrained and fine-tuned preview, both released for research. They hold a
+natural conversation, but they are not a reliable source of facts and do not
+follow instructions the way an assistant does. They can imitate the voice of a reference clip; only use
+voices you have the right to use.
 
 ## License
 
-The code and the Haru-4B weights are released under the Apache License 2.0.
+The code and the Haru-4B and Haru-122B-A10B-Preview weights are released under
+the Apache License 2.0.
 See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the third-party work
 they include.
 
@@ -170,8 +233,8 @@ they include.
 Haru builds on the work of many open-source projects. We are grateful to their
 authors and communities.
 
-- [Qwen](https://github.com/QwenLM) — the Qwen3.5 language model that Haru-4B
-  starts from.
+- [Qwen](https://github.com/QwenLM) — the Qwen3.5 language models that Haru-4B
+  and Haru-122B-A10B-Preview start from.
 - [VibeVoice](https://github.com/microsoft/VibeVoice) — the causal acoustic
   tokenizer Haru uses as its audio codec, and the idea of next-latent
   generation at 7.5 Hz.
@@ -182,6 +245,8 @@ authors and communities.
 - [vLLM](https://github.com/vllm-project/vllm) and
   [vLLM-Omni](https://github.com/vllm-project/vllm-omni) — the serving engine
   and its full-duplex realtime framework, which `haru_vllm` plugs into.
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) — the inference engine
+  `haru_llama` runs the Haru-122B language model in.
 - [MLX](https://github.com/ml-explore/mlx),
   [mlx-lm](https://github.com/ml-explore/mlx-lm) and
   [mlx-audio](https://github.com/Blaizzy/mlx-audio) — the array framework and

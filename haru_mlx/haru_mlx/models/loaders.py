@@ -7,7 +7,7 @@ from tokenizers import Tokenizer
 
 from .. import weights
 from ..config import HaruConfig
-from ..hub import DEFAULT_REPO, resolve_checkpoint
+from ..hub import DEFAULT_REPO, check_supported, resolve_checkpoint
 from .haru import HaruModel
 
 def load_tokenizer(path_or_repo: str = DEFAULT_REPO) -> Tokenizer:
@@ -44,6 +44,7 @@ def load_model(
     run on CPU. ``quantize=8`` stores the backbone and the embedding table
     with 8 bits per weight, see :meth:`HaruModel.quantize`.
     """
+    check_supported(path_or_repo, revision)
     directory = resolve_checkpoint(path_or_repo, revision)
     config = HaruConfig.from_file(directory / "config.json")
     model = HaruModel(config)
