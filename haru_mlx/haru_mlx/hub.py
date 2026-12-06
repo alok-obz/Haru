@@ -1,4 +1,4 @@
-い"""Where checkpoints come from: a local directory or the Hugging Face Hub."""
+"""Where checkpoints come from: a local directory or the Hugging Face Hub."""
 
 from __future__ import annotations
 

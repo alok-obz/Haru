@@ -107,6 +107,8 @@ final class AppModel: ObservableObject {
 
     // Settings
     @Published var cfgScale = 1.5 { didSet { schedulePrepare() } }
+    /// Hold the model silent while the user speaks (TEN VAD on the server).
+    @Published var bargeIn = false { didSet { schedulePrepare() } }
     @Published var marginMs = 15.0
     @Published var inputDevices: [String] = []
     @Published var outputDevices: [String] = []
@@ -443,9 +445,11 @@ final class AppModel: ObservableObject {
 
     // MARK: Prefill
 
-    /// START's request: the card, the language, the guidance scale and the voice.
+    /// START's request: the card, the language, the guidance scale, barge-in and the voice.
     private var request: [String: Any] {
-        var request: [String: Any] = ["card": card.json, "language": language, "guidance_scale": cfgScale]
+        var request: [String: Any] = [
+            "barge_in": bargeIn, "card": card.json, "guidance_scale": cfgScale, "language": language,
+        ]
         if let url = referenceURL { request["reference_path"] = url.path }
         return request
     }
@@ -500,6 +504,20 @@ final class AppModel: ObservableObject {
         conn.sendJSON(.start, request)
     }
 
+    /// A device can refuse to start for a moment right after its buffer size
+    /// changes (kAudioHardwareUnspecifiedError); try again before giving up.
+    private static func startAudio(_ audio: DuplexAudio) throws {
+        let attempts = 4
+        for attempt in 1...attempts {
+            do {
+                try audio.start()
+                return
+            } catch where attempt < attempts {
+                Thread.sleep(forTimeInterval: 0.25)
+            }
+        }
+    }
+
     /// Runs the conversation on the reader thread, from HELLO until the
     /// connection closes.
     private func converse(_ conn: Connection, hello: [String: Any]) {
@@ -520,7 +538,7 @@ final class AppModel: ObservableObject {
             waves.output(x, at: dac)
         }
         do {
-            try audio.start()
+            try Self.startAudio(audio)
         } catch {
             DispatchQueue.main.async { self.endConversation(error: t("error.audio", ["error": error])) }
             return

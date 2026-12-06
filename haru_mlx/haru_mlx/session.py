@@ -72,6 +72,10 @@ class DuplexSession:
         self._token: mx.array | None = None
         self._latent: mx.array | None = None
         self._force_text = 0
+        self._padding_only: mx.array | None = None  # built on the first held frame
+        # While True every text token is padding, so the model stays silent (barge-in).
+        # Set from any thread; a frame reads it once.
+        self.hold = False
         self._dry = DryState(self.config.dry, set(self._banned)) if self.config.dry else None
         self._detokenizer = StreamDetokenizer(model.tokenizer, self._silent)
 
@@ -155,7 +159,12 @@ class DuplexSession:
         logits[:, self._stream_ids] = model.logits_fp32(hidden, self._stream_ids)
         if cfg.eop_bias:
             logits[:, self.eop_id] = logits[:, self.eop_id] + cfg.eop_bias
-        if self._force_text > 0:
+        if self.hold:
+            if self._padding_only is None:
+                vocab = mx.arange(logits.shape[-1])
+                self._padding_only = mx.where(vocab == self.pad_id, 0.0, -mx.inf).astype(logits.dtype)
+            logits = logits + self._padding_only
+        elif self._force_text > 0:
             logits[:, mx.array(self._banned, dtype=mx.int32)] = -mx.inf
             self._force_text -= 1
         token = sample_token(logits, cfg.temperature, cfg.top_k, cfg.top_p, self._next_key())

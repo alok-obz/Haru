@@ -21,8 +21,9 @@ byte, a little-endian u32 payload length, then the payload:
         0x03 PREPARE JSON, any number before START: the same fields as START
         0x02 START   JSON, once: any of "card" + "language" (rendered with the
                      templates) or "system_prompt", "reference_path" (an audio
-                     file on this machine), "guidance_scale", "speak_first";
-                     missing fields use the server's defaults
+                     file on this machine), "guidance_scale", "speak_first",
+                     "barge_in" (hold the model silent while the user speaks,
+                     with TEN VAD); missing fields use the server's defaults
         0x01 AUDIO   float32 mono PCM at 48 kHz, any length
 
 PREPARE runs the prompt of that request in the background (a newer PREPARE
@@ -44,6 +45,7 @@ import os
 import struct
 import tempfile
 import time
+import uuid
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -52,8 +54,10 @@ import numpy as np
 
 from .audio import load_audio, prepare_reference
 from .backends import LocalBackend, SessionSettings
+from .bargein import BargeIn, Fader
 from .frames import Frame
 from .hub import DEFAULT_REPO
+from .metrics import TurnMetrics
 from .prompt import card_templates, render_card
 
 logger = logging.getLogger("haru_mlx.native")
@@ -64,6 +68,11 @@ HELLO, FRAME, TEXT, ASSETS, ERROR, READY = 0x10, 0x11, 0x12, 0x13, 0x14, 0x15
 REFERENCE_MIN_SECONDS = 3.0
 PRESET_LABELS = {"chat": "Default"}
 STEP_ALLOWANCE_SECONDS = 0.003  # encoding the last audio block of a frame, on top of the step
+
+
+def default_metrics_path() -> Path:
+    """Per-turn latency lines, next to the app's log."""
+    return Path.home() / "Library" / "Logs" / "Haru" / "turns.jsonl"
 
 
 def default_socket() -> str:
@@ -104,8 +113,12 @@ def bundled_assets() -> dict[str, Any]:
 
 
 class NativeServer:
-    def __init__(self, backend: LocalBackend, language: str = "en", speak_first: bool = False, seed: int | None = None):
+    def __init__(
+        self, backend: LocalBackend, language: str = "en", speak_first: bool = False, seed: int | None = None,
+        metrics_path: Path | None = None,
+    ):
         self.backend = backend
+        self.metrics_path = metrics_path
         self.language = language
         self.speak_first = speak_first
         self.seed = seed
@@ -116,6 +129,7 @@ class NativeServer:
         voice = self.assets["voices"].get(language)
         self.default_voice = prepare_reference(load_audio(voice)) if voice else None
         self.step_seconds = 0.0
+        self.start_request: dict[str, Any] = {}  # the current client's START
         self._busy = asyncio.Lock()
 
     def measure_step(self) -> None:
@@ -203,6 +217,7 @@ class NativeServer:
                 request = json.loads(payload) if payload else {}
                 key = json.dumps(request, sort_keys=True)
                 if kind == START:
+                    self.start_request = request
                     break
                 if kind != PREPARE:
                     continue
@@ -244,9 +259,19 @@ class NativeServer:
             kind, length = struct.unpack("<BI", await reader.readexactly(5))
             return kind, await reader.readexactly(length)
 
+        barge_in: BargeIn | None = None
+        speech: BargeIn | None = None  # the VAD the metrics read: barge-in's own, or one just for them
+        metrics: TurnMetrics | None = None
+        fader = Fader()
+
         async def send_frame(frame: Frame) -> None:
-            pcm = upsample_2x(frame.audio).astype("<f4").tobytes()
+            audio = frame.audio
+            if barge_in is not None:
+                audio = fader.apply(audio, barge_in.holding)
+            pcm = upsample_2x(audio).astype("<f4").tobytes()
             await send(FRAME, struct.pack("<If", frame.index, 1000 * frame.seconds) + pcm)
+            if metrics is not None:
+                metrics.on_frame(frame.token, audio, frame.seconds, time.perf_counter())
             if frame.text:
                 await send(TEXT, frame.text.encode("utf-8"))
 
@@ -269,6 +294,25 @@ class NativeServer:
         except Exception as error:
             await send_json(ERROR, {"message": str(error)})
             return
+        if self.start_request.get("barge_in"):
+            try:
+                barge_in = BargeIn(CLIENT_SAMPLE_RATE)
+            except RuntimeError as error:
+                await send_json(ERROR, {"message": str(error)})
+                return
+        if self.metrics_path is not None:
+            try:
+                speech = barge_in or BargeIn(CLIENT_SAMPLE_RATE)
+            except RuntimeError:
+                logger.info("turn metrics off: TEN VAD is not installed")
+            else:
+                metrics = TurnMetrics(
+                    self.metrics_path, frame_samples / sample_rate, {cfg.pad_token_id, cfg.eop_token_id},
+                    {
+                        "barge_in": barge_in is not None, "call": uuid.uuid4().hex[:8],
+                        "precision": f"int{quantize}" if quantize else "bf16",
+                    },
+                )
 
         ratio = CLIENT_SAMPLE_RATE // sample_rate
         await send_json(
@@ -276,7 +320,10 @@ class NativeServer:
             {"sample_rate": CLIENT_SAMPLE_RATE, "frame_samples": frame_samples * ratio, "step_ms": step_ms},
         )
         await send_frame(first)
-        logger.info("conversation started (%d prompt positions)", session.prompt_length)
+        logger.info(
+            "conversation started (%d prompt positions, barge-in %s)",
+            session.prompt_length, "on" if barge_in else "off",
+        )
 
         complete: asyncio.Queue[float] = asyncio.Queue()  # arrival time of each whole user frame
         steps: list[float] = []
@@ -299,7 +346,15 @@ class NativeServer:
                 kind, payload = await read_message()
                 if kind != AUDIO:
                     continue
-                x = np.concatenate([leftover, np.frombuffer(payload, dtype="<f4")])
+                mic = np.frombuffer(payload, dtype="<f4")
+                if speech is not None:
+                    now = time.perf_counter()
+                    speech.feed(mic, now)
+                    if barge_in is not None:
+                        session.hold = barge_in.holding
+                    if metrics is not None:
+                        metrics.on_user(speech.holding, speech.last_speech_at, now)
+                x = np.concatenate([leftover, mic])
                 even = len(x) // 2 * 2
                 leftover = x[even:]
                 pcm = downsample_2x(x[:even])
@@ -319,6 +374,16 @@ class NativeServer:
                     "client left: %d frames, step ms p50 %.1f p95 %.1f max %.1f (estimate %.1f)",
                     len(steps), np.percentile(ms, 50), np.percentile(ms, 95), ms.max(), step_ms,
                 )
+            if barge_in is not None:
+                logger.info("barge-in: held the model %d times", barge_in.holds)
+            if metrics is not None:
+                metrics.close()
+                answered = [t["ttft_ms"] for t in metrics.turns]
+                if answered:
+                    logger.info(
+                        "turns: %d answered, TTFT p50 %.0f ms; details in %s",
+                        len(answered), float(np.median(answered)), self.metrics_path,
+                    )
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         if self._busy.locked():
@@ -348,6 +413,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--language", default="en", help="language of the default card and voice")
     parser.add_argument("--speak-first", action="store_true", help="the model opens the conversation")
     parser.add_argument("--seed", type=int, help="fixed sampling seed for every conversation")
+    parser.add_argument(
+        "--metrics", default=str(default_metrics_path()),
+        help="append per-turn TTFT/TPOT/ITL lines here (needs TEN VAD); 'off' to disable",
+    )
     parser.add_argument("--warm-ms", type=float, default=30.0, help="keep the CPU awake this long before each frame is due (0: off)")
     return parser
 
@@ -360,7 +429,8 @@ def main(argv: list[str] | None = None) -> None:
         quantize=None if args.quantize == "none" else int(args.quantize),
         warm_seconds=args.warm_ms / 1000,
     )
-    server = NativeServer(backend, args.language, args.speak_first, args.seed)
+    metrics_path = None if args.metrics == "off" else Path(args.metrics).expanduser()
+    server = NativeServer(backend, args.language, args.speak_first, args.seed, metrics_path)
     logger.info("loading %s", backend.model_path)
     backend.load_blocking()
     backend.worker.submit(server.measure_step).result()

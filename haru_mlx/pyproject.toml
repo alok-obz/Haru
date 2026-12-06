@@ -28,6 +28,8 @@ Model = "https://huggingface.co/higurashi-ai/Haru-4B"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# Barge-in (hold the model while the user speaks). Apache 2.0 with additional conditions: read its LICENSE.
+vad = ["ten-vad @ git+https://github.com/TEN-framework/ten-vad.git"]
 
 [project.scripts]
 haru-mlx-inference = "haru_mlx.run_inference:main"

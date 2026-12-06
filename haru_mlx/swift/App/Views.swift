@@ -430,6 +430,15 @@ struct SetupView: View {
                 hint(t("settings.steadier"))
             }
             HStack(spacing: 10) {
+                settingLabel(t("settings.bargeIn"))
+                hint(t("settings.bargeInOff"))
+                ForEach([(false, "Off"), (true, "On")], id: \.0) { value, label in
+                    Button(label) { model.bargeIn = value }
+                        .buttonStyle(HaruButtonStyle(selected: model.bargeIn == value))
+                }
+                hint(t("settings.bargeInOn"))
+            }
+            HStack(spacing: 10) {
                 settingLabel(t("settings.precision"))
                 hint(t("settings.accurate"))
                 ForEach([("bf16", "BF16"), ("int8", "int8")], id: \.0) { value, label in

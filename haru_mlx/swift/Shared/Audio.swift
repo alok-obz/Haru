@@ -429,7 +429,18 @@ final class DuplexAudio {
 
     private let stepMs: Double
 
+    /// Starts both units. On failure nothing is left running: a unit that was
+    /// started would keep calling back into this object after it is released.
     func start() throws {
+        do {
+            try startUnits()
+        } catch {
+            stop()
+            throw error
+        }
+    }
+
+    private func startUnits() throws {
         let inFrames = setBufferFrames(input.id, UInt32(input.rate * bufferMs / 1000))
         let outFrames = setBufferFrames(output.id, UInt32(output.rate * bufferMs / 1000))
         inputBufferMs = Double(inFrames) / input.rate * 1000
@@ -446,6 +457,7 @@ final class DuplexAudio {
         let refCon = Unmanaged.passUnretained(self).toOpaque()
 
         let inU = try Self.makeUnit(device: input.id, input: true)
+        inUnit = inU  // from here on stop() disposes it
         var inFormat = Self.floatFormat(rate: input.rate, channels: max(1, input.inputs))
         try ok(AudioUnitSetProperty(inU, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1,
                                     &inFormat, size), "input format")
@@ -458,6 +470,7 @@ final class DuplexAudio {
                "input callback")
 
         let outU = try Self.makeUnit(device: output.id, input: false)
+        outUnit = outU
         var outFormat = Self.floatFormat(rate: rate, channels: 1)  // the unit converts to the device
         try ok(AudioUnitSetProperty(outU, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0,
                                     &outFormat, size), "output format")
@@ -471,8 +484,6 @@ final class DuplexAudio {
 
         try ok(AudioUnitInitialize(inU), "initialize input")
         try ok(AudioUnitInitialize(outU), "initialize output")
-        inUnit = inU
-        outUnit = outU
         try ok(AudioOutputUnitStart(outU), "start output")
         try ok(AudioOutputUnitStart(inU), "start input")
     }

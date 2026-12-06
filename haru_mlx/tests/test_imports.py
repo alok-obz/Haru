@@ -11,9 +11,10 @@ PACKAGE = Path(__file__).parent.parent / "haru_mlx"
 FORBIDDEN = {"torch", "transformers", "mlx_lm", "haru"}
 ALLOWED = {
     "mlx", "numpy", "tokenizers", "huggingface_hub", "scipy", "soundfile",
+    "ten_vad",  # the optional "vad" extra, imported only when barge-in is on
 }
 # Modules that must import without MLX (they are what the MLX-free tests use).
-PURE = ["", "audio", "backends", "config", "frames", "hub", "lm_config", "prompt", "sampling", "weights", "worker"]
+PURE = ["", "audio", "backends", "bargein", "config", "frames", "hub", "lm_config", "prompt", "sampling", "weights", "worker"]
 
 
 def module_names(path: Path) -> set[str]:
