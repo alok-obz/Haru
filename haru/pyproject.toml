@@ -34,6 +34,8 @@ Model = "https://huggingface.co/higurashi-ai/Haru-4B"
 webrtc = ["aiortc==1.15.0", "av>=14"]
 triton = ["triton>=3.2"]
 share = ["gradio>=5"]
+metrics = ["onnxruntime>=1.17", "librosa>=0.10"]  # DNSMOS in the server's metrics
+vad = ["ten-vad @ git+https://github.com/TEN-framework/ten-vad.git"]  # turn detection for the metrics; see its LICENSE
 dev = ["pytest>=8"]
 
 [project.scripts]

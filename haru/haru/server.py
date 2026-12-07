@@ -26,8 +26,10 @@ import logging
 import math
 import secrets
 import mimetypes
+import time
 import uuid
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
@@ -40,6 +42,9 @@ from aiohttp import web
 
 from .audio import SAMPLE_RATE, decode_audio, prepare_reference, trim_silence
 from .backends import Backend, Conversation, LocalBackend, SessionSettings, VllmBackend
+from .config import HaruConfig
+from .metrics import DEFAULT_PATH as METRICS_PATH
+from .metrics import MetricsLog, SpeechDetector, TurnConfig, TurnTracker
 from .models.loaders import DEFAULT_REPO
 from .playout import PlayoutOptions, UplinkOptions
 from .prompt import card_templates
@@ -64,6 +69,7 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_STORED = 32  # uploaded voices and registered sessions kept in memory
 CLIENT_SILENCE_SECONDS = 15  # WebSocket: close when the microphone stream stops for this long
 RTC_CONNECT_SECONDS = 45.0  # a peer that never connects must not keep its slot
+FINAL_STATS_SECONDS = 5.0  # metrics: wait this long after a call for the browser's final latency report
 
 # Buffering for the path between browser and server. "client" is sent to the
 # browser (WebSocket playout queue, microphone page size); "playout" and
@@ -127,6 +133,8 @@ class ServerOptions:
     buffers: dict[str, float] = field(default_factory=dict)  # BUFFER_FLAGS overrides of the profile
     webrtc: str = "auto"  # auto: when a TURN relay is configured; on; off
     ice_servers_file: str | None = None
+    metrics_path: Path | None = None  # per-turn metrics (JSON lines) of WebSocket conversations; None: off
+    dnsmos: bool = True  # score the model's audio with DNSMOS in the metrics
 
 
 class DemoAssets:
@@ -180,6 +188,13 @@ class DemoServer:
         if webrtc is not None and self.options.webrtc != "off":
             self.ice = webrtc.IceServers(self.options.ice_servers_file, conversation_seconds=self.options.time_limit_seconds)
         self.http: aiohttp.ClientSession | None = None
+        self.metrics = None
+        if self.options.metrics_path is not None:
+            self.metrics = MetricsLog(self.options.metrics_path, self.options.dnsmos)
+            self._metrics_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="haru-metrics")
+        self.trackers: dict[str, TurnTracker] = {}
+        self.client_stats: dict[str, dict[str, Any]] = {}
+        self._final_stats: dict[str, asyncio.Event] = {}
 
     # ------------------------------------------------------------ lifecycle
 
@@ -402,10 +417,12 @@ class DemoServer:
             if ws.closed:
                 return ws
             conversation = None
+            tracker = self._new_tracker(session_id)
+            started = time.time()
             try:
                 conversation, first = await self._begin(session_id, settings)
                 logger.info("session %s: websocket conversation started", session_id[:8])
-                frames = await self._converse(ws, conversation, first)
+                frames = await self._converse(ws, conversation, first, tracker)
                 logger.info("session %s: websocket conversation ended after %d frames", session_id[:8], frames)
             except ConnectionError:
                 pass  # the client left
@@ -418,10 +435,54 @@ class DemoServer:
             finally:
                 if conversation is not None:
                     await conversation.close()
+                if tracker is not None:
+                    tracker.close()
+                    asyncio.create_task(self._write_metrics(session_id, tracker, time.time() - started))
         await ws.close()
         return ws
 
-    async def _converse(self, ws: web.WebSocketResponse, conversation: Conversation, first: Frame) -> int:
+    # ------------------------------------------------------------- metrics
+
+    def _new_tracker(self, session_id: str) -> TurnTracker | None:
+        if self.metrics is None:
+            return None
+        tracker = TurnTracker(FRAME_MS / 1000, {HaruConfig.pad_token_id, HaruConfig.eop_token_id},
+                              SpeechDetector(TurnConfig()))
+        self.trackers[session_id] = tracker
+        self.client_stats.pop(session_id, None)
+        self._final_stats[session_id] = asyncio.Event()
+        return tracker
+
+    async def _write_metrics(self, session_id: str, tracker: TurnTracker, seconds: float) -> None:
+        """Waits for the browser's final report, then writes the call's lines (DNSMOS off the event loop)."""
+        try:
+            try:
+                await asyncio.wait_for(self._final_stats[session_id].wait(), FINAL_STATS_SECONDS)
+            except asyncio.TimeoutError:
+                pass
+            client = self.client_stats.get(session_id, {})
+            extra = {"transport": "websocket", "seconds": round(seconds, 1)}
+            call = await asyncio.get_running_loop().run_in_executor(
+                self._metrics_worker, self.metrics.write_call, session_id[:8], tracker, client, extra,
+            )
+            logger.info(
+                "session %s: metrics: %d of %d turns answered | TTFT p50 %s ms | TTFA p50 %s ms | "
+                "end-to-end p50 %s ms | TPOT p50 %s ms | DNSMOS OVRL %s | -> %s",
+                session_id[:8], call["answered"], call["turns"], call["ttft_ms"].get("p50", "-"),
+                call["ttfa_ms"].get("p50", "-"), call["e2e_ms"].get("p50", "-"), call["tpot_ms"].get("p50", "-"),
+                call.get("dnsmos", {}).get("ovrl", call.get("dnsmos_error", "-")), self.metrics.path,
+            )
+        except Exception:
+            logger.exception("session %s: writing the metrics failed", session_id[:8])
+        finally:
+            if self.trackers.get(session_id) is tracker:
+                del self.trackers[session_id]
+                self._final_stats.pop(session_id, None)
+                self.client_stats.pop(session_id, None)
+
+    async def _converse(
+        self, ws: web.WebSocketResponse, conversation: Conversation, first: Frame, tracker: TurnTracker | None = None,
+    ) -> int:
         """Run one conversation over the WebSocket; returns the number of user frames."""
         reader = sphn.OpusStreamReader(SAMPLE_RATE)
         writer = sphn.OpusStreamWriter(SAMPLE_RATE)
@@ -433,6 +494,8 @@ class DemoServer:
                 await ws.send_bytes(encode_message(KIND_AUDIO, pages))
             if frame.text:
                 await ws.send_bytes(encode_message(KIND_TEXT, frame.text.encode()))
+            if tracker is not None:
+                tracker.on_model(frame.index, frame.token, frame.audio, frame.text, frame.seconds, time.perf_counter())
 
         async def ping() -> None:
             while not ws.closed:
@@ -457,6 +520,8 @@ class DemoServer:
                 # arrives in a burst is worked off faster than real time, and the client's
                 # playout queue absorbs the burst of replies.
                 for user_frame in buffer.push(pcm):
+                    if tracker is not None:
+                        tracker.on_user(user_frame)
                     frame = await conversation.step(user_frame)
                     frames += 1
                     await send(frame)
@@ -545,7 +610,7 @@ class DemoServer:
         return web.json_response({"cancelled": session is not None})
 
     async def handle_client_stats(self, request: web.Request) -> web.Response:
-        """The browser's latency readout, sent every 10 s and at the end of a conversation; only logged."""
+        """The browser's latency readout, sent every 10 s and at the end of a conversation: logged, and kept for the metrics."""
         try:
             stats = json.loads((await request.content.read(4096)).decode("utf-8"))
         except ValueError:
@@ -561,6 +626,14 @@ class DemoServer:
             return f"{1000 * value:.0f}" if isinstance(value, (int, float)) and math.isfinite(value) else "-"
 
         transport = stats.get("transport") if stats.get("transport") in ("webrtc", "websocket") else "?"
+        tracker = self.trackers.get(session_id)
+        if tracker is not None:
+            self.client_stats[session_id] = stats
+            now = stats.get("latency_now")
+            if isinstance(now, (int, float)) and math.isfinite(now) and now > 0:
+                tracker.client_delay = float(now)
+            if stats.get("final") is True and session_id in self._final_stats:
+                self._final_stats[session_id].set()
         logger.info(
             "session %s: client (%s, %s) latency ms p50=%s p95=%s min=%s max=%s | played ms %s, missed ms %s",
             session_id[:8], transport, "final" if stats.get("final") is True else "running",
@@ -597,6 +670,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--codec-num-stages", type=int, choices=(1, 2, 3),
         help="pipeline depth of the Triton convolutions (default: per convolution, the deepest of 3-1 that fits)",
     )
+    parser.add_argument(
+        "--metrics", default=str(METRICS_PATH), metavar="PATH",
+        help="append per-turn metrics (TTFT, TPOT, end-to-end latency, DNSMOS) of WebSocket conversations to this "
+        "JSON-lines file; 'off': none. Summarize with: python -m haru.metrics PATH",
+    )
+    parser.add_argument("--no-dnsmos", action="store_true", help="leave DNSMOS out of the metrics")
     parser.add_argument(
         "--network-profile", choices=sorted(NETWORK_PROFILES), default="internet",
         help="buffering between browser and server: 'local' (same machine or LAN) keeps thinner buffers",
@@ -657,8 +736,12 @@ def serve(parser: argparse.ArgumentParser, args: argparse.Namespace, backend: Ba
         buffers={flag: getattr(args, flag) for flag in BUFFER_FLAGS if getattr(args, flag) is not None},
         webrtc=args.webrtc,
         ice_servers_file=args.ice_servers,
+        metrics_path=None if args.metrics == "off" else Path(args.metrics).expanduser(),
+        dnsmos=not args.no_dnsmos,
     )
     server = DemoServer(backend, options)
+    if server.metrics is not None:
+        logger.info("metrics: %s (DNSMOS %s)", server.metrics.path, "on" if options.dnsmos else "off")
     app = server.build_app()
     if args.share:
         try:
